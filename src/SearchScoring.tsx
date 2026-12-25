@@ -32,7 +32,7 @@ async function scorePublic(p:Paper,version:ModelVersion,signal:AbortSignal) {
   return r;
 }
 
-export function useSearchScoring(discover:boolean) {
+export function useSearchScoring(discover:boolean, filterResults:(rows:Paper[])=>Paper[]=rows=>rows) {
   const citations=useSearchCitations(discover);
   const [target,setTarget]=useState<SearchScoring>();
   const [batch,setBatch]=useState<Batch>();
@@ -209,7 +209,9 @@ export function useSearchScoring(discover:boolean) {
   function value(p:Paper){
     return byCount?citations.row(p)?.count:byCurrent?citations.row(p)?.score:scoreFor(p)?.score;
   }
-  function list(input:Paper[]){
+  // Cards and the local consent queue must use the same filters before applying the result limit.
+  function list(rows:Paper[]){
+    const input=filterResults(rows);
     const visible=minimum===''?input.slice():input.filter(p=>(value(p)??-1)>=Number(minimum));
     if(order!=='default')visible.sort((a,b)=>{
       const x=value(a),y=value(b);
