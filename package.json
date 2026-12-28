@@ -1,6 +1,6 @@
 {
   "name": "paper-workbench",
-  "version": "0.3.0-dev.4",
+  "version": "0.3.0-dev.5",
   "private": true,
   "type": "module",
   "description": "AI-assisted paper reading with your own model APIs or agent subscriptions through skills.",
