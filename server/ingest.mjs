@@ -19,7 +19,8 @@ const clean = (value) =>
     .trim();
 const array = (value) =>
   value == null ? [] : Array.isArray(value) ? value : [value];
-const MAX_TEXT = 750000;
+export const MAX_TEXT = 750000;
+export const MAX_PAGE_TEXT = 50000;
 
 export function arxivId(input) {
   let url;
@@ -259,7 +260,7 @@ export async function parsePdf(buffer, filename = "paper.pdf") {
         : filename.replace(/\.pdf$/i, "").replace(/[_-]/g, " "),
     authors: authorsFromPdfInfo(parsed.info?.Author,pages.slice(0,3).map(p=>p.text).join('\n')),
     text,
-    pages: pages.map((page) => ({ number: page.number, text: page.text.slice(0, 50000) })),
+    pages: pages.map((page) => ({ number: page.number, text: page.text.slice(0, MAX_PAGE_TEXT) })),
     abstract: abstract?.text || clean(pages[0]?.text).slice(0, 1800),
     abstractIsExcerpt: !abstract,
     pageCount: parsed.numpages,

@@ -2,6 +2,31 @@
 
 Default origin: `http://127.0.0.1:4318`. JSON request bodies are limited to 256 KiB. Requests and responses use JSON except PDF upload and file retrieval. Errors have the shape `{ "error": "message" }` and a non-2xx HTTP status. Paper IDs are opaque; URL-encode them when constructing paths. This API is for a loopback, single-user application, not an authenticated public service.
 
+## Optional read-only MCP listener
+
+Set `PAPER_WORKBENCH_MCP_ENABLED=1` or supply `PAPER_WORKBENCH_MCP_PORT` to enable the second listener in the same process. The default endpoint is `http://127.0.0.1:4319/mcp`. It uses stateless Streamable HTTP for both legacy and modern MCP clients. The only other route is `GET /healthz`, which returns `{"ok":true}` without a token. The Web port and MCP port must differ. Both listeners share the live library.
+
+Keep credentials in the private runtime environment. Send `Authorization: Bearer <token>` with every MCP request. A reader can access the entire local library, including private notes and conversations. Use a trusted MCP client and keep the listener on loopback. For a remote connection, protect the transport with a secure tunnel or TLS proxy.
+
+| Variable | Configuration |
+| --- | --- |
+| `PAPER_WORKBENCH_MCP_TOKEN` | One secret bearer token. |
+| `PAPER_WORKBENCH_MCP_SCOPES` | Comma- or space-separated scopes for the single token. Defaults to `read`. |
+| `PAPER_WORKBENCH_MCP_TOKENS` | Alternative to both single-token settings. Supply a JSON array such as `[{"token":"REPLACE_FIRST","scopes":["read"]},{"token":"REPLACE_SECOND","scopes":["write","external"]}]`. Replace both placeholders with distinct random secrets. |
+| `PAPER_WORKBENCH_MCP_HOST` | Bind address, default `127.0.0.1`. |
+| `PAPER_WORKBENCH_MCP_ALLOWED_HOSTS` | Comma-separated hostnames or exact `host:port` entries. A bare hostname accepts an omitted port or the listener's port. Loopback and wildcard binds default to `127.0.0.1,localhost,[::1]`. Other binds default to the configured host. |
+| `PAPER_WORKBENCH_MCP_ALLOWED_ORIGINS` | Comma-separated HTTP(S) origins with scheme and optional port, without paths or wildcards. Defaults to rejecting every request carrying an Origin header. No CORS headers are emitted. |
+
+Invalid or missing credential configuration prevents startup. Host and Origin checks apply to both routes. Missing or invalid bearer credentials on `/mcp` return 401. Authenticated clients can discover tools and read the three resources. The scopes `read`, `write` and `external` are independent. All six tools require `read` and return HTTP 403 without it. This version has no write, external search or provider operations.
+
+Use `search_papers` with an empty object to list papers. Supply `query` for library search, or add `paperId` for excerpts. Follow `nextOffset` with `offset`. Use `get_paper_context` with `section: "manifest"` for source metadata, then `reading_list` and `reading` with a fixed `readingId` for a saved article. Other sections are `figures`, `conversation_list`, `notes`, `activities` and `contract`. Pass both `paperId` and `conversationId` to `get_conversation` for the full thread and current selection.
+
+`read_pages` accepts one to three one-based PDF page numbers in `pages`. Check `returnedPages` and `extractionIncomplete` for missing or capped extraction. For other text, omit `pages` and pass `nextCursor` back as `cursor` until null. Metadata-only results cover only the abstract. `sourceRevision` identifies the imported source or stored text. `pdfRevision` identifies the file bytes currently observed. A changed file can differ from the original extraction. Only explicitly included, current, revision-matched visual observations are returned. These are unverified interpretations.
+
+`view_pdf_page` and `view_pdf_region` accept `paperId`, `page`, optional `quality` (`preview` or `detail`) and optional `expectedPdfRevision`. A region uses top-level `x`, `y`, `width` and `height` normalized to the rotated page from its top left. A revision conflict returns a tool error without pixels. Success delivers one JPEG image block alongside JSON metadata. No model key is required.
+
+Read `paper-workbench://policy/reading-contract` for the authoritative contract and SHA-256 digest, `paper-workbench://policy/write-contract` for write-back constraints and `paper-workbench://workspace/capabilities` for version, limits, tools and granted scopes.
+
 ## Live updates
 
 `GET /api/events` opens a server-sent event stream. The first JSON event has type `connected` and the current server revision. Subsequent `change` events carry a revision, affected `scopes` and optional `paperIds`. Fetch the affected resources again. Changes are not replayed across disconnects, so refresh the visible workspace after reconnecting.

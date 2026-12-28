@@ -13,11 +13,19 @@ try{
  const page=await pdf.getPage(workerData.page),natural=page.getViewport({scale:1});
  const crop=workerData.crop||{x:0,y:0,width:1,height:1};
  const w=natural.width*crop.width,h=natural.height*crop.height;
- const scale=Math.min(3,2600/Math.max(w,h),Math.sqrt(6_000_000/(w*h)));
- const viewport=page.getViewport({scale}),width=Math.max(1,Math.ceil(w*scale)),height=Math.max(1,Math.ceil(h*scale));
+ const maxSide=Math.min(2600,workerData.maxSide??2600);
+ const scale=Math.min(3,maxSide/Math.max(w,h),Math.sqrt(6_000_000/(w*h)));
+ const dimension=n=>Math.min(maxSide,Math.max(1,Math.ceil(n*scale)));
+ const viewport=page.getViewport({scale}),width=dimension(w),height=dimension(h);
  const canvas=createCanvas(width,height);
  await page.render({canvas,canvasContext:canvas.getContext('2d'),viewport,transform:[1,0,0,1,-viewport.width*crop.x,-viewport.height*crop.y],background:'#fff'}).promise;
- const buffer=canvas.toBuffer('image/jpeg',90);
+ let buffer=canvas.toBuffer('image/jpeg',workerData.jpegQuality);
+ if(workerData.maxSide) {
+  for(const quality of [75,65,55]){
+   if(buffer.length<=800*1024)break;
+   buffer=canvas.toBuffer('image/jpeg',quality);
+  }
+ }
  if(buffer.length>4*1024*1024)throw Error('Rendered image exceeds limit');
  parentPort.postMessage({width,height,pageCount:pdf.numPages,image:{mimeType:'image/jpeg',data:buffer.toString('base64')}});
 }catch{parentPort.postMessage({error:'PDF image rendering failed. The page may be unavailable, encrypted, malformed or too large.'});}

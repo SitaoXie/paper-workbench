@@ -55,6 +55,7 @@ function portable(value,depth=0){
  if(value===null||['string','boolean'].includes(typeof value)||(typeof value==='number'&&Number.isFinite(value)))return value;
  fail(error('备份包含无效数据','Backup contains invalid data.'));
 }
+export {portable as portableRecord};
 function records(value,name){
  if(!Array.isArray(value)||value.length>100000)fail(`Invalid ${name} records.`);
  const ids=new Set();for(const item of value){if(!object(item)||!id(item.id)||ids.has(item.id))fail(`Invalid or duplicate ${name} ID.`);ids.add(item.id);}

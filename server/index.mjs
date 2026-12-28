@@ -1631,15 +1631,23 @@ if (entry && (path.resolve(entry) === modulePath || await realpath(entry).catch(
   if (!Number.isInteger(port) || port < 1 || port > 65535)
     throw new Error("PORT must be a valid port number.");
   const app = await createApp();
+  let mcp;
+  if (process.env.PAPER_WORKBENCH_MCP_ENABLED === "1" || process.env.PAPER_WORKBENCH_MCP_PORT) {
+    const { startMcpListener } = await import("./mcp/http.mjs");
+    mcp = await startMcpListener(app.locals.store);
+    console.log(`Paper Workbench MCP listening on port ${mcp.address().port}`);
+  }
   const server = app.listen(port, "127.0.0.1", () =>
     console.log(`Paper Workbench available at http://127.0.0.1:${port}`),
   );
   server.requestTimeout = 0;
   server.on("close", () => {
+    mcp?.close();
     app.locals.events?.close();
     app.locals.store?.close();
   });
   server.on("error", (error) => {
+    mcp?.close();
     console.error(
       `Server could not start (${error.code || "unknown error"}). Check that the port is available.`,
     );
