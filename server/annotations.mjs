@@ -136,6 +136,7 @@ export function validateAnnotation(input, paper, previous) {
   if (kind === "ink" && !result.strokes?.length) throw new ApiError("Ink annotations need at least one stroke.");
   const now = new Date().toISOString();
   return {
+    ...(previous?.source ? { source: previous.source } : {}),
     ...result, id: previous?.id || randomUUID(), paperId: paper.id,
     createdAt: previous?.createdAt || now, updatedAt: now,
     ...(previous?.deletedAt && !input.restore ? { deletedAt: previous.deletedAt } : {}),

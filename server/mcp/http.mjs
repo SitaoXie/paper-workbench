@@ -7,9 +7,10 @@ import { createWorkbenchMcpServer } from "./server.mjs";
 
 const maxRequestBodySize = 256 * 1024;
 
-export function createMcpHttpServer(store, config) {
+export function createMcpHttpServer(store, config, services = {}) {
+  const options = { ...services, webOrigin: config.webOrigin, importHosts: config.importHosts };
   const handler = createMcpHandler(
-    ({ authInfo }) => createWorkbenchMcpServer(store, authInfo.scopes),
+    ({ authInfo }) => createWorkbenchMcpServer(store, authInfo, options),
     { legacy: "stateless", maxRequestBodySize, maxSubscriptions: 0, logger: {} },
   );
   const dispatch = toNodeHandler(handler, { maxRequestBodySize });
@@ -33,11 +34,11 @@ export function createMcpHttpServer(store, config) {
   return server;
 }
 
-export async function startMcpListener(store, env = process.env) {
+export async function startMcpListener(store, env = process.env, services) {
   const config = mcpConfig(env);
   if (!config) return null;
   if (config.port === Number(env.PORT || 4318)) throw new Error("MCP and Web must use separate ports.");
-  const server = createMcpHttpServer(store, config);
+  const server = createMcpHttpServer(store, config, services);
   server.listen(config.port, config.host);
   await once(server, "listening");
   return server;

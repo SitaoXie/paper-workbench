@@ -157,7 +157,7 @@ npm start
 
 项目自带一个[通用 skill](skills/paper-workbench/SKILL.md)，让代理读取已导入的论文，并将解读、翻译、图表和问答保存回本地网站。它不会读取你的订阅登录凭据，也不会把订阅转换成 API Key。
 
-启动网站并导入论文后，通过“用 Codex / Claude”复制任务，粘贴到代理会话执行。也可以直接这样要求代理：
+启动网站并导入论文后，通过“用 Codex / Claude”复制任务，粘贴到代理会话执行。你也可以通过可选的独立 MCP 服务（Streamable HTTP 或 `stdio` 轻代理 `node scripts/paper-workbench-mcp.mjs`）接入支持 MCP 的客户端，并用“复制 MCP 任务”传递固定目标 ID；启用方式、三比特独立权限（`read` / `write` / `external`）与服务端部署详见 [MCP 使用与部署说明](docs/MCP.md)。也可以直接这样要求代理：
 
 > 阅读 skills/paper-workbench/SKILL.md。使用当前会话，为论文 ID <paper-id> 生成一份中文深度解读。检查原文和相关图表，引用证据，将结果保存到 Paper Workbench。不要调用网站配置的模型 API。
 

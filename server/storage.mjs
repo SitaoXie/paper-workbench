@@ -105,6 +105,19 @@ export class Store {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS agent_operations (
+        workspace_id TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        idempotency_key TEXT,
+        fingerprint TEXT NOT NULL,
+        request_hash TEXT NOT NULL,
+        result_refs TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(workspace_id, principal_id, operation, idempotency_key)
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_fingerprint ON agent_operations
+        (workspace_id, principal_id, operation, fingerprint, created_at DESC);
       CREATE TABLE IF NOT EXISTS papers (
         id TEXT PRIMARY KEY,
         position INTEGER NOT NULL,
@@ -195,7 +208,8 @@ export class Store {
   }
   _loadFromSqlite() {
     const metaRows = this.db.prepare("SELECT key, value FROM meta").all();
-    if (!metaRows.length) return null;
+    // A failed first migration may have reserved only the workspace identity.
+    if (!metaRows.some(row => row.key !== "workspace_id")) return null;
     const meta = Object.fromEntries(metaRows.map((row) => [row.key, row.value]));
     // Older payloads may lack an ID. Preserve their actual SQLite key across
     // restarts so edits and deletes address the original row, even after reordering.
@@ -243,13 +257,13 @@ export class Store {
     this._recordBaselineSnapshots(data);
     return data;
   }
-  _captureSnapshot() {
-    const settings = JSON.stringify(this.data.settings);
-    const activeConversations = JSON.stringify(this.data.activeConversations || {});
+  _captureSnapshot(data = this.data) {
+    const settings = JSON.stringify(data.settings);
+    const activeConversations = JSON.stringify(data.activeConversations || {});
     const papers = new Map();
     const paperPages = new Map();
-    for (let position = 0; position < this.data.papers.length; position++) {
-      const paper = this.data.papers[position];
+    for (let position = 0; position < data.papers.length; position++) {
+      const paper = data.papers[position];
       const key = this._keyOf(paper);
       const { text, pages, ...meta } = paper;
       papers.set(key, { position, payload: JSON.stringify(meta) });
@@ -264,7 +278,7 @@ export class Store {
     const tables = {};
     for (const def of ROW_TABLES) {
       const map = new Map();
-      const rows = this.data[def.key] || [];
+      const rows = data[def.key] || [];
       for (let position = 0; position < rows.length; position++) {
         const row = rows[position];
         const key = this._keyOf(row);
@@ -290,7 +304,7 @@ export class Store {
       this._snapshots[def.key] = new Map([...snap.tables[def.key]].map(([k, v]) => [k, `${v.position}:${v.payload}`]));
     }
   }
-  _commitSnapshot(snap) {
+  _commitSnapshot(snap, beforeCommit) {
     const scopes = new Set();
     const paperIds = new Set();
     const upsertMeta = this.db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
@@ -375,6 +389,7 @@ export class Store {
         nextTableSnaps[def.key] = nextMap;
       }
 
+      beforeCommit?.(this.db);
       this.db.exec("COMMIT");
       this._snapshots.settings = snap.settings;
       this._snapshots.activeConversations = snap.activeConversations;
@@ -403,6 +418,9 @@ export class Store {
       );
     }
     const loaded = hasSqlite ? this._loadFromSqlite() : null;
+    // Only create this metadata after checking for an empty store (legacy import).
+    this.db.prepare("INSERT OR IGNORE INTO meta (key,value) VALUES ('workspace_id',?)").run(randomUUID());
+    this.workspaceId = this.db.prepare("SELECT value FROM meta WHERE key='workspace_id'").get().value;
     if (loaded) {
       this.data = loaded;
       return this;
@@ -449,6 +467,40 @@ export class Store {
         }
       });
     return this.queue;
+  }
+  // Drain already-captured REST snapshots, including ones queued while waiting.
+  // From the final queue check through publication there is no await. Stage only
+  // the editable rows and append-only lists, preserving live references on failure.
+  async atomicWrite({ paperId, conversationId }, update) {
+    let tail;
+    do {
+      tail = this.queue;
+      await tail.catch(() => {});
+    } while (tail !== this.queue);
+    if (!this.db) throw new Error("Local data store is closed.");
+    const draft = { ...this.data, activeConversations: { ...this.data.activeConversations } };
+    for (const key of ["papers", "conversations", "chats", "annotations", "activities"])
+      draft[key] = this.data[key].slice();
+    const edits = [];
+    for (const [key, id] of [["papers", paperId], ["conversations", conversationId]]) {
+      if (!id) continue;
+      const index = draft[key].findIndex(row => row.id === id);
+      if (index < 0) continue;
+      const original = draft[key][index];
+      const copy = structuredClone(original);
+      draft[key][index] = copy;
+      edits.push(() => {
+        Object.assign(original, copy);
+        draft[key][draft[key].indexOf(copy)] = original;
+      });
+    }
+    const { result, skip, beforeCommit } = update(draft);
+    if (skip) return result;
+    const change = this._commitSnapshot(this._captureSnapshot(draft), beforeCommit);
+    for (const publish of edits) publish();
+    Object.assign(this.data, draft);
+    if (change.scopes.length) this.onChange?.(change);
+    return result;
   }
   close() {
     if (this.db) {

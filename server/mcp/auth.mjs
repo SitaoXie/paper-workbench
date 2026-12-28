@@ -25,13 +25,19 @@ function credentials(env) {
   }
   if (!Array.isArray(entries) || !entries.length) invalid("TOKENS");
   const seen = new Set();
+  const principals = new Set();
   return entries.map(entry => {
-    const { token, scopes } = entry ?? {};
+    const { token, scopes, id } = entry ?? {};
     if (typeof token !== "string" || !tokenPattern.test(token) || seen.has(token)) invalid("TOKENS");
     seen.add(token);
     const list = typeof scopes === "string" ? scopes.trim().split(/[\s,]+/) : scopes;
     if (!Array.isArray(list) || !list.length || list.some(s => !validScopes.has(s))) invalid("SCOPES");
-    return { hash: digest(token), scopes: [...new Set(list)] };
+    const hash = digest(token);
+    if (id !== undefined && (typeof id !== "string" || !/^[a-z0-9][a-z0-9_.-]{0,99}$/i.test(id))) invalid("TOKENS");
+    const principalId = id ?? `tok_${hash.subarray(0, 8).toString("hex")}`;
+    if (principals.has(principalId) || entries.some(item => item?.token === principalId)) invalid("TOKENS");
+    principals.add(principalId);
+    return { hash, principalId, scopes: [...new Set(list)] };
   });
 }
 
@@ -53,6 +59,19 @@ function allowlist(raw, fallback) {
   return raw ? raw.split(",").map(value => value.trim().toLowerCase()) : fallback;
 }
 
+export function publicWebOrigin(value) {
+  if (!value) return null;
+  const match = /^https?:\/\/(.+)$/i.exec(value);
+  const parsed = match && authority(match[1]);
+  if (parsed) {
+    try {
+      const url = new URL(value);
+      if (url.hostname === parsed.host || parsed.host.startsWith("[")) return url.origin;
+    } catch { /* Invalid numeric address. */ }
+  }
+  throw new Error("Invalid PAPER_WORKBENCH_PUBLIC_WEB_ORIGIN configuration.");
+}
+
 export function mcpConfig(env = process.env) {
   if (env.PAPER_WORKBENCH_MCP_ENABLED !== "1" && !env.PAPER_WORKBENCH_MCP_PORT) return null;
   const rawPort = env.PAPER_WORKBENCH_MCP_PORT || "4319";
@@ -70,7 +89,11 @@ export function mcpConfig(env = process.env) {
     const match = /^https?:\/\/(.+)$/.exec(origin);
     if (!match || !authority(match[1])) invalid("ALLOWED_ORIGINS");
   }
-  return { host, port: Number(rawPort), hosts, origins, credentials: credentials(env) };
+  const importHosts = allowlist(env.PAPER_WORKBENCH_MCP_IMPORT_ALLOWED_HOSTS, []);
+  if (importHosts.some(value => !authority(value) || authority(value).port)) invalid("IMPORT_ALLOWED_HOSTS");
+  return { host, port: Number(rawPort), hosts, origins, credentials: credentials(env),
+    importHosts: [...new Set(["arxiv.org", ...importHosts])],
+    webOrigin: publicWebOrigin(env.PAPER_WORKBENCH_PUBLIC_WEB_ORIGIN) };
 }
 
 export function trustedRequest(request, config) {
@@ -93,6 +116,5 @@ export function authenticate(request, config) {
   for (const credential of config.credentials) {
     if (timingSafeEqual(hash, credential.hash)) match = credential;
   }
-  // The SDK needs the verified scopes only. Never pass the bearer secret on.
-  return match ? { token: "", clientId: "local", scopes: [...match.scopes] } : null;
+  return match ? { token: "", clientId: match.principalId, scopes: [...match.scopes] } : null;
 }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import ts from 'typescript';
 const code=ts.transpileModule(readFileSync(new URL('../src/agent-task.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
-const {prepareAgentQuestionTask:prepare,buildAgentQuestionTask:build,buildAgentReadingTask:reading}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
+const {buildMcpTask,prepareAgentQuestionTask:prepare,buildAgentQuestionTask:build,buildAgentReadingTask:reading}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
 const input=extra=>({origin:'http://127.0.0.1:4320',paperId:'paper-a',sessionKey:{},question:'Why is coverage lower?',language:'en',...extra});
 test('question tasks bind every CLI command to one origin, paper and conversation, preserving question as data',async()=>{
   let created=0;
@@ -158,4 +158,25 @@ test('reading handoff preserves manual image batches and defaults to all images 
  const manual=reading({...base,imageBatchSize:8});
  assert.equal(readingBinding(manual).imageBatchSize,8);assert.match(manual,/at most 8 images per batch/);
  assert.throws(()=>reading({...base,imageBatchSize:-2}),/batch size/);
+});
+
+test('structured MCP tasks preserve question, selection intent and immutable version IDs without CLI credentials', () => {
+  const base = { paperId: 'paper-a', language: 'en', agentTaskId: 'f2e86d73-0134-4730-83c5-2f10e3dfcd52' };
+  const question = { ...base, task: 'save_answer', question: 'Why?\n\nSelected: x', conversationId: 'conversation-a' };
+  for (const selectionMode of ['inherit', 'clear', 'override']) {
+    const task = JSON.parse(buildMcpTask({ ...question, selectionMode, selectionQuote: 'x', selectionPage: 2 }));
+    for (const [key, value] of Object.entries(question)) assert.equal(task[key], value);
+    assert.equal(task.selectionMode, selectionMode);
+    assert.equal(task.selectionQuote, selectionMode === 'clear' ? undefined : 'x');
+    assert.equal(task.selectionPage, selectionMode === 'clear' ? undefined : 2);
+  }
+  const translation = JSON.parse(buildMcpTask({ ...base, task: 'save_translation', readingId: 'fixed', target: 'figure_captions' }));
+  assert.equal(translation.readingId, 'fixed');
+  assert.equal(translation.idempotencyKey, base.agentTaskId);
+  const reading = JSON.parse(buildMcpTask({ ...base, task: 'save_reading', style: 'critical', focus: 'Methods', token: 'secret', origin: 'https://example.org' }));
+  assert.equal(reading.style, 'critical');
+  assert.equal(reading.focus, 'Methods');
+  assert.doesNotMatch(JSON.stringify(reading), /secret|example.org|PAPER_WORKBENCH/);
+  assert.throws(() => buildMcpTask({ ...question, conversationId: '' }));
+  assert.throws(() => buildMcpTask({ ...question, selectionMode: 'override' }));
 });

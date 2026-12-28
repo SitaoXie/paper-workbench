@@ -35,7 +35,7 @@ import {
   type Settings,
 } from "./types";
 import { getLocale, t } from "./i18n";
-import { buildAgentReadingTask, type AgentReadingAssistance } from "./agent-task";
+import { buildAgentReadingTask, buildMcpTask, type AgentReadingAssistance } from "./agent-task";
 import { markReadingTranslationApplied, startReadingTranslation, translationSource, useReadingTranslationJob } from "./reading-translation-jobs";
 import { figureCaption, missingFigureCaptions } from "./figure-captions";
 import { portableReadingMarkdown } from "./portable-answer";
@@ -620,11 +620,14 @@ export default function ReadingOverview({
       if(mounted.current && result.warnings.length) setError(result.warnings.join(" "));
     } catch(e) { if (mounted.current) setError((e as Error).message); } finally { if (mounted.current) setExporting(false); }
   }
-  function prepareAgent() {
-    const instruction = buildAgentReadingTask({
+  function prepareAgent(mcp = false) {
+    const preferences = {
       origin: location.origin, paperId: paper.id, language, locale: getLocale(),
       abstractIsExcerpt: paper.abstractIsExcerpt, style, format, focus, assistance: agentAssistance, inputMode, imageBatchSize,
-    });
+    };
+    const instruction = mcp
+      ? buildMcpTask({ ...preferences, task: 'save_reading', agentTaskId: crypto.randomUUID() })
+      : buildAgentReadingTask(preferences);
     setPreparedAgentTask({ key: agentTaskKey, task: instruction });
     void copy(instruction);
   }
@@ -746,8 +749,11 @@ export default function ReadingOverview({
           <div className="reading-generation-route reading-subscription-route" role="group" aria-label={t("Codex / Claude 订阅生成", "Generate with a Codex / Claude subscription")}>
             <p className="reading-route-label">{t("已有订阅", "Existing subscription")}</p>
             <div className="reading-subscription-actions">
-              <button className="soft-button" onClick={prepareAgent}>
+              <button className="soft-button" onClick={() => prepareAgent()}>
                 <Code2 size={15}/>{t("用 Codex / Claude", "Use Codex / Claude")}
+              </button>
+              <button className="soft-button" onClick={() => prepareAgent(true)}>
+                <Copy size={15}/>{t("复制 MCP 任务", "Copy MCP task")}
               </button>
               <label className="reading-skill-control">
                 <span>{t("辅助 skill", "Assistance skill")}</span>

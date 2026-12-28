@@ -44,14 +44,14 @@ async function serve(t, server, fallbackPort) {
   };
 }
 
-export async function fixture(t, env = { PAPER_WORKBENCH_MCP_TOKEN: "example-read" }) {
+export async function fixture(t, env = { PAPER_WORKBENCH_MCP_TOKEN: "example-read" }, services = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), "pwb-mcp-"));
   let externalCalls = 0;
   const deny = () => { externalCalls++; throw new Error("Unexpected external call"); };
   const app = await createApp({ dataDir, download: deny, fetchImpl: deny });
   const { store, events } = app.locals;
   const config = mcpConfig({ PAPER_WORKBENCH_MCP_ENABLED: "1", ...env });
-  const mcp = await serve(t, createMcpHttpServer(store, config), 4319);
+  const mcp = await serve(t, createMcpHttpServer(store, config, { ...app.locals.mcpServices, ...services }), 4319);
   const web = await serve(t, createServer(app), 4318);
   const clients = [];
   t.after(async () => {
@@ -79,7 +79,7 @@ export async function fixture(t, env = { PAPER_WORKBENCH_MCP_TOKEN: "example-rea
     assert.equal(response.status, 201);
     return store.paper((await response.json()).paper.id);
   }
-  return { mcp, web, store, connect, upload };
+  return { mcp, web, store, events, connect, upload };
 }
 
 export async function call(client, name, args = {}) {

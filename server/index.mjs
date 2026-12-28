@@ -45,21 +45,20 @@ import {
   validateLanguage,
   translateContent,
   assistPassage,
-  validateAssistResult,
   analyzeFigure,
 } from "./models.mjs";
 import { visionModel, prepareVisionInput, visualEvidenceRecord, assertVisualEvidenceIncludable } from "./vision.mjs";
 import { readingPreferences, readingFormat, readingState, materializeReadingVersions, appendReadingVersion, syncReadingTranslations } from "./reading.mjs";
 import { prepareDerivedInteractive } from "./reading-derived.mjs";
 import { generateInteractiveReading, translateInteractiveReading, usableInteractiveTranslation, interactiveTranslationFailure } from "./interactive.mjs";
-import { validateAnnotation, validatePage, annotationMarkdown } from "./annotations.mjs";
+import { validateAnnotation, annotationMarkdown } from "./annotations.mjs";
 import { readStoredPdf } from "./stored-pdf.mjs";
 import { annotatedPdfDisposition } from "./download-name.mjs";
 import { annotationSourceState, annotationSourceFingerprint, validateAnnotationSourceAcceptance, prepareAnnotationSourceAcceptance } from "./annotation-source.mjs";
 import { figureCaptionsSourceHash, usableFigureCaptions, translateFigureCaptions, captionTranslationFailure } from "./captions.mjs";
 import { usableTranslationBindings } from "./translation-bindings.mjs";
-import { selectionPageBinding } from "./source-selection.mjs";
-import { existingTaskActivity, validateAgentTaskId } from "./activity-task.mjs";
+import { conversationKey, newQuestionConversation, validateQuestionMetadata, importAnswer, passageRequest, importActivity } from "./services/agent-import.mjs";
+import { validateAgentTaskId } from "./activity-task.mjs";
 import { assertUniqueJsonKeys } from "./json.mjs";
 import { currentFigures, figuresRevision, getFigureCollection, prepareFigureChange, pdfRevision, bindPdfRevision } from "./figures.mjs";
 import { recommendationLanguage, recommendationBinding, cachedRecommendations, generateRecommendations } from './recommendations.mjs';
@@ -68,7 +67,6 @@ import {
   prepareInsights,
   translationSource,
   sourceVersion,
-  validateAgentSource,
   validateMarkdown,
 } from "./insights.mjs";
 
@@ -121,6 +119,7 @@ export async function createApp({
   const citations = citationService({directory:store.directory, fetchImpl});
   app.disable("x-powered-by");
   app.locals.store = store;
+  app.locals.mcpServices = { download, searchCache, reportJobs };
   app.locals.events = events;
   app.use((request, response, next) => {
     response.setHeader("X-Content-Type-Options", "nosniff");
@@ -232,8 +231,6 @@ export async function createApp({
       throw new ApiError("A JSON object request body is required.");
     return request.body;
   };
-  const conversationKey = (paperId) =>
-    paperId ? `paper:${paperId}` : "global";
   const conversationMessages = (id) =>
     store.data.chats
       .filter((message) => message.conversationId === id)
@@ -245,60 +242,14 @@ export async function createApp({
           store.data.activeConversations[conversationKey(paperId)] &&
         conversation.paperId === paperId,
     );
-  const createConversation = (paperId, metadata) => {
-    const conversation = {
-      id: randomUUID(),
-      paperId,
-      title: "New conversation",
-      kind: "question",
-      ...(metadata ? { metadata } : {}),
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    store.data.conversations.unshift(conversation);
-    store.data.activeConversations[conversationKey(paperId)] = conversation.id;
-    return conversation;
-  };
+  const createConversation = (paperId, metadata) => newQuestionConversation(store.data, paperId, metadata);
   const validatePaperContext = (paperId) => {
     if (paperId !== null && typeof paperId !== "string")
       throw new ApiError("paperId must be a string.");
     if (paperId) paperById(paperId);
     return paperId || null;
   };
-  const questionMetadata = (body, paperId) => {
-    if (body.kind !== undefined && body.kind !== "question") throw new ApiError("Conversation kind must be question.");
-    if (body.metadata === undefined) return undefined;
-    if (!paperId || !body.metadata || typeof body.metadata !== "object" || Array.isArray(body.metadata))
-      throw new ApiError("Question metadata requires a paper context.");
-    const { quote, sourceScope, readingId } = body.metadata;
-    const paper = paperById(paperId);
-    const result = {};
-    if (quote !== undefined) result.quote = validateMarkdown(quote, "quote", 12000);
-    if (sourceScope !== undefined) {
-      if (!["pdf", "source-text", "reading", "abstract"].includes(sourceScope))
-        throw new ApiError("Question sourceScope must be pdf, source-text, reading, or abstract.");
-      if (sourceScope !== "pdf" && (body.metadata.page !== undefined || body.metadata.pages !== undefined))
-        throw new ApiError("Non-PDF question selections must not claim page or pages.");
-      if (sourceScope === "pdf" && !paper.filePath)
-        throw new ApiError("A PDF selection requires a locally imported PDF.");
-      if (sourceScope === "source-text" && paper.filePath)
-        throw new ApiError("Select PDF passages using the pdf source scope.");
-      if (sourceScope === "abstract" && !paper.abstract)
-        throw new ApiError("No abstract exists for this paper.");
-      if (sourceScope === "reading") {
-        if (typeof readingId !== "string" || !readingState(paper).readingVersions.some(version => version.id === readingId))
-          throw new ApiError("Reading version not found in this paper.", 404);
-        result.readingId = readingId;
-      }
-      result.sourceScope = sourceScope;
-    }
-    if (readingId !== undefined && sourceScope !== "reading")
-      throw new ApiError("readingId is only valid for a reading selection.");
-    Object.assign(result, selectionPageBinding(body.metadata, paper));
-    if (result.quote === undefined && result.page === undefined)
-      throw new ApiError("Question metadata needs quote, page or pages.");
-    return result;
-  };
+  const questionMetadata = (body, paperId) => validateQuestionMetadata(body, paperId && paperById(paperId));
 
   app.get("/api/health", (_request, response) =>
     response.json({
@@ -883,39 +834,6 @@ export async function createApp({
     else response.type("text/markdown").send(annotationMarkdown(paper, annotations));
   }));
 
-  const passageRequest = (body, paper) => {
-    if (!["translation", "explanation"].includes(body.kind)) throw new ApiError("Assist kind must be translation or explanation.");
-    const text = body.text ?? body.quote;
-    validateMarkdown(text, "Selected text", 12000);
-    const common = {
-      kind: body.kind,
-      text,
-      language: validateLanguage(body.language),
-    };
-    if (body.text !== undefined && body.quote !== undefined) {
-      validateMarkdown(body.quote, "quote", 12000);
-      if (body.quote !== common.text) throw new ApiError("text and quote must describe the same selected passage.");
-    }
-    const sourceScope = body.sourceScope ?? (paper.filePath ? "pdf" : "source-text");
-    if (!["pdf", "source-text", "reading", "abstract"].includes(sourceScope))
-      throw new ApiError("sourceScope must be pdf, source-text, reading, or abstract.");
-    if (body.readingId !== undefined && sourceScope !== "reading")
-      throw new ApiError("readingId is only valid for a reading selection.");
-    if (sourceScope === "reading" || sourceScope === "abstract") {
-      if (body.page !== undefined || body.pages !== undefined) throw new ApiError("Overview and abstract selections must not claim a PDF page anchor.");
-      if (sourceScope === "reading") {
-        if (typeof body.readingId !== "string" || !readingState(paper).readingVersions.some(version => version.id === body.readingId))
-          throw new ApiError("Reading version not found in this paper.", 404);
-        return { ...common, sourceScope, readingId: body.readingId };
-      }
-      if (!paper.abstract) throw new ApiError("No abstract exists for this paper.");
-      return { ...common, sourceScope };
-    }
-    if (sourceScope === "pdf" && !paper.filePath) throw new ApiError("A PDF selection requires a locally imported PDF.");
-    if (sourceScope === "source-text" && paper.filePath) throw new ApiError("Select PDF passages using the pdf source scope and their actual page.");
-    if (sourceScope === "source-text" && body.pages !== undefined) throw new ApiError("Source-text selections must not claim PDF pages.");
-    return { ...common, sourceScope, ...selectionPageBinding(body, paper, { defaultPage: 1 }) };
-  };
   app.get("/api/papers/:id/activities", wrap(async (request, response) => {
     const paper = paperById(request.params.id);
     const kind = request.query.kind;
@@ -926,25 +844,9 @@ export async function createApp({
   app.post("/api/papers/:id/activities", wrap(async (request, response) => {
     const paper = paperById(request.params.id);
     const body = bodyOf(request);
-    if (body.paperId !== undefined && body.paperId !== paper.id)
-      throw new ApiError("Activity paperId must match the requested paper.");
-    const passage = passageRequest(body, paper);
-    const agentTaskId = body.agentTaskId === undefined ? undefined : validateAgentTaskId(body.agentTaskId);
-    const source = body.source ? validateAgentSource(body.source) : { kind: "local" };
-    const result = {
-      text: validateMarkdown(validateAssistResult(typeof body.result === "string" ? body.result : body.result?.text, 400), "result", 50000),
-      kind: passage.kind, language: passage.language, source, createdAt: new Date().toISOString(),
-    };
-    const activity = { id: randomUUID(), paperId: paper.id, ...passage, ...(agentTaskId ? { agentTaskId } : {}), quote: passage.text, result, source, createdAt: result.createdAt };
-    const existing = existingTaskActivity(store.data.activities, activity);
-    if (existing) {
-      // Also ensure durability if an earlier import's response/save was lost.
-      await store.save();
-      response.json({ activity: existing, reused: true });
-      return;
-    }
-    store.data.activities.push(activity);
+    const { activity, reused } = importActivity(store.data, paper, body);
     await store.save();
+    if (reused) return response.json({ activity, reused });
     response.status(201).json({ activity });
   }));
   app.post("/api/papers/:id/assist", wrap(async (request, response) => {
@@ -1270,61 +1172,10 @@ export async function createApp({
     "/api/chats/import",
     wrap(async (request, response) => {
       const body = bodyOf(request);
-      const agentTaskId = body.agentTaskId === undefined ? undefined : validateAgentTaskId(body.agentTaskId);
       const paperId = validatePaperContext(body.paperId ?? null);
-      const suppressBoundSelection = body.metadata === null;
-      let metadata = questionMetadata(suppressBoundSelection ? { ...body, metadata: undefined } : body, paperId);
-      const source = validateAgentSource(body.source);
-      const question = validateMarkdown(body.question, "question", 12000);
-      const answer = validateMarkdown(body.answer, "answer", 200000);
-      let conversation = body.conversationId
-        ? store.data.conversations.find(
-            (item) =>
-              item.id === body.conversationId && item.paperId === paperId,
-          )
-        : activeConversation(paperId);
-      if (body.conversationId && !conversation)
-        throw new ApiError(
-          "Conversation not found in this paper context.",
-          404,
-        );
-      if (!suppressBoundSelection && metadata === undefined && paperId && conversation?.metadata)
-        metadata = questionMetadata({ metadata: conversation.metadata }, paperId);
-      conversation ||= createConversation(paperId, metadata);
-      const createdAt = new Date().toISOString();
-      const common = { paperId, conversationId: conversation.id, createdAt, ...(agentTaskId ? { agentTaskId } : {}) };
-      const sources = paperId
-        ? [
-            {
-              id: paperId,
-              title: paperById(paperId).title,
-              url: paperById(paperId).url,
-            },
-          ]
-        : [];
-      const message = {
-        ...common,
-        id: randomUUID(),
-        role: "assistant",
-        content: answer,
-        mode: "agent",
-        source,
-        sources,
-      };
-      store.data.chats.push(
-        { ...common, id: randomUUID(), role: "user", content: question, ...(metadata ? { metadata } : {}) },
-        message,
-      );
-      if (conversation.title === "New conversation")
-        conversation.title = question.slice(0, 80);
-      conversation.updatedAt = createdAt;
+      const result = importAnswer(store.data, paperId && paperById(paperId), body, { allowActive: true });
       await store.save();
-      response.json({
-        message,
-        sources,
-        mode: "agent",
-        conversationId: conversation.id,
-      });
+      response.json(result);
     }),
   );
   app.get("/api/chats", (request, response) => {
@@ -1634,7 +1485,7 @@ if (entry && (path.resolve(entry) === modulePath || await realpath(entry).catch(
   let mcp;
   if (process.env.PAPER_WORKBENCH_MCP_ENABLED === "1" || process.env.PAPER_WORKBENCH_MCP_PORT) {
     const { startMcpListener } = await import("./mcp/http.mjs");
-    mcp = await startMcpListener(app.locals.store);
+    mcp = await startMcpListener(app.locals.store, process.env, app.locals.mcpServices);
     console.log(`Paper Workbench MCP listening on port ${mcp.address().port}`);
   }
   const server = app.listen(port, "127.0.0.1", () =>

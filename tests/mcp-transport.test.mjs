@@ -6,6 +6,8 @@ import { startMcpListener } from "../server/mcp/http.mjs";
 import { call, fixture } from "./helpers/mcp.mjs";
 
 const toolNames = ["search_papers", "get_paper_context", "read_pages", "get_conversation", "view_pdf_page", "view_pdf_region"];
+const writeNames = ["save_reading", "save_translation", "save_answer", "save_note", "save_activity"];
+const allNames = [...toolNames, ...writeNames, "search_arxiv", "import_paper"];
 const resource = async (client, path) => {
   const uri = "paper-workbench://" + path;
   const { contents } = await client.readResource({ uri });
@@ -84,7 +86,7 @@ test("default Origin policy rejects browser origins and body limits apply after 
   assert.ok(!(await response.text()).includes(token));
 });
 
-test("SDK legacy and modern clients share the live Web store, six flat tools and three resources", async t => {
+test("SDK legacy and modern clients share the live Web store, thirteen flat tools and three resources", async t => {
   const { connect, upload } = await fixture(t);
   const legacy = await connect(token, "legacy");
   const modern = await connect();
@@ -95,12 +97,16 @@ test("SDK legacy and modern clients share the live Web store, six flat tools and
   for (const client of [legacy, modern]) {
     assert.equal((await call(client, "search_papers")).papers[0].paperId, paper.id);
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map(tool => tool.name).sort(), [...toolNames].sort());
+    assert.deepEqual(tools.map(tool => tool.name).sort(), [...allNames].sort());
     for (const tool of tools) {
-      assert.equal(tool.annotations.readOnlyHint, true);
+      const readOnly = toolNames.includes(tool.name) || tool.name === "search_arxiv";
+      assert.equal(tool.annotations.readOnlyHint, readOnly);
+      assert.equal(tool.annotations.openWorldHint, ["search_arxiv", "import_paper"].includes(tool.name));
+      assert.equal(tool.annotations.idempotentHint, readOnly || tool.name === "import_paper");
       assert.equal(tool.inputSchema.additionalProperties, false);
       assert.doesNotMatch(JSON.stringify(tool.inputSchema), /"(oneOf|anyOf)"/);
-      assert.ok(Object.values(tool.inputSchema.properties).every(field => field.type !== "object"));
+      for (const [name, field] of Object.entries(tool.inputSchema.properties))
+        if (!["interactive", "figureCaptions"].includes(name)) assert.notEqual(field.type, "object");
     }
     assert.equal((await client.listResources()).resources.length, 3);
     assert.deepEqual(await resource(client, "policy/reading-contract"), { ...readingPolicyIdentity, contract: readingContract });
@@ -121,7 +127,13 @@ test("write and external grant no implicit read in either protocol era", async t
     const restricted = await connect("example-" + scope, mode);
     const caps = await resource(restricted, "workspace/capabilities");
     assert.deepEqual(caps.scopes, [scope]);
-    assert.deepEqual(caps.availableTools, []);
+    assert.deepEqual(caps.tools, allNames);
+    assert.deepEqual(caps.availableTools, scope === "write" ? writeNames : ["search_arxiv"]);
+    const policy = await resource(restricted, "policy/write-contract");
+    assert.equal(policy.enabled, scope === "write");
+    assert.deepEqual(policy.availableTools, caps.availableTools);
+    assert.equal(policy.idempotency.fingerprintWindowMs, 300000);
+    assert.deepEqual(policy.requiredScopes.import_paper, ["write", "external"]);
     assert.ok(!JSON.stringify(caps).includes("example-"));
     await assert.rejects(restricted.callTool({ name: "search_papers", arguments: {} }), /scope|403/i);
     for (const name of toolNames) {
@@ -135,5 +147,30 @@ test("write and external grant no implicit read in either protocol era", async t
       assert.ok(!(await response.text()).includes("example-"));
     }
     assert.equal((await call(reader, "search_papers")).total, 0);
+  }
+});
+
+test("all scope combinations expose exactly the callable tools in both resources", async t => {
+  const entries = [["read", "write"], ["read", "external"], ["write", "external"], ["read", "write", "external"]]
+    .map((scopes, i) => ({ token: "example-pair-" + i, scopes }));
+  const { connect } = await fixture(t, { PAPER_WORKBENCH_MCP_TOKENS: JSON.stringify(entries) });
+  for (const { token, scopes } of entries) {
+    const client = await connect(token);
+    const expected = [
+      ...(scopes.includes("read") ? toolNames : []),
+      ...(scopes.includes("write") ? writeNames : []),
+      ...(scopes.includes("external") ? ["search_arxiv"] : []),
+      ...(scopes.includes("write") && scopes.includes("external") ? ["import_paper"] : []),
+    ];
+    for (const path of ["policy/write-contract", "workspace/capabilities"]) {
+      const doc = await resource(client, path);
+      assert.deepEqual(doc.tools, allNames);
+      assert.deepEqual(doc.availableTools, expected);
+      for (const name of toolNames) assert.deepEqual(doc.requiredScopes[name], ["read"]);
+      for (const name of writeNames) assert.deepEqual(doc.requiredScopes[name], ["write"]);
+      assert.deepEqual(doc.requiredScopes.search_arxiv, ["external"]);
+      assert.deepEqual(doc.requiredScopes.import_paper, ["write", "external"]);
+      assert.doesNotMatch(JSON.stringify(doc), /example-pair-/);
+    }
   }
 });

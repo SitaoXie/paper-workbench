@@ -149,7 +149,7 @@ Configuration is saved on the local server and survives restarts. Assistant mode
 
 The repository includes a [portable skill](skills/paper-workbench/SKILL.md). It lets an agent read imported source material and save readings, translations, figures, and answers into the local app. It does not access your subscription credentials or turn them into an API key.
 
-Start the app, import a paper, and use **Codex / Claude** to copy a task. Paste it into your agent session. You can also ask the agent directly:
+Start the app, import a paper, and use **Codex / Claude** to copy a task. Paste it into your agent session. You can also connect an MCP-capable client (such as Codex or Claude) over Streamable HTTP or the optional `stdio` proxy (`node scripts/paper-workbench-mcp.mjs`) using **Copy MCP task**; see the [MCP server guide](docs/MCP.md) for opt-in credentials, scope boundaries (`read` / `write` / `external`), and remote deployment. You can also ask the agent directly:
 
 > Read skills/paper-workbench/SKILL.md. Use this session to create an English deep reading for paper ID <paper-id>. Inspect the source and relevant figures, cite the evidence, and save the result to Paper Workbench. Do not call the workbench’s model provider.
 

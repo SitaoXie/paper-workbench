@@ -2,7 +2,7 @@
 
 Default origin: `http://127.0.0.1:4318`. JSON request bodies are limited to 256 KiB. Requests and responses use JSON except PDF upload and file retrieval. Errors have the shape `{ "error": "message" }` and a non-2xx HTTP status. Paper IDs are opaque; URL-encode them when constructing paths. This API is for a loopback, single-user application, not an authenticated public service.
 
-## Optional read-only MCP listener
+## Optional MCP listener
 
 Set `PAPER_WORKBENCH_MCP_ENABLED=1` or supply `PAPER_WORKBENCH_MCP_PORT` to enable the second listener in the same process. The default endpoint is `http://127.0.0.1:4319/mcp`. It uses stateless Streamable HTTP for both legacy and modern MCP clients. The only other route is `GET /healthz`, which returns `{"ok":true}` without a token. The Web port and MCP port must differ. Both listeners share the live library.
 
@@ -12,12 +12,17 @@ Keep credentials in the private runtime environment. Send `Authorization: Bearer
 | --- | --- |
 | `PAPER_WORKBENCH_MCP_TOKEN` | One secret bearer token. |
 | `PAPER_WORKBENCH_MCP_SCOPES` | Comma- or space-separated scopes for the single token. Defaults to `read`. |
-| `PAPER_WORKBENCH_MCP_TOKENS` | Alternative to both single-token settings. Supply a JSON array such as `[{"token":"REPLACE_FIRST","scopes":["read"]},{"token":"REPLACE_SECOND","scopes":["write","external"]}]`. Replace both placeholders with distinct random secrets. |
+| `PAPER_WORKBENCH_MCP_TOKENS` | Alternative to both single-token settings. Each entry accepts an optional unique non-secret `id`. Supply a JSON array such as `[{"token":"REPLACE_FIRST","scopes":["read"]},{"token":"REPLACE_SECOND","scopes":["write","external"]}]`. Replace both placeholders with distinct random secrets. |
 | `PAPER_WORKBENCH_MCP_HOST` | Bind address, default `127.0.0.1`. |
 | `PAPER_WORKBENCH_MCP_ALLOWED_HOSTS` | Comma-separated hostnames or exact `host:port` entries. A bare hostname accepts an omitted port or the listener's port. Loopback and wildcard binds default to `127.0.0.1,localhost,[::1]`. Other binds default to the configured host. |
 | `PAPER_WORKBENCH_MCP_ALLOWED_ORIGINS` | Comma-separated HTTP(S) origins with scheme and optional port, without paths or wildcards. Defaults to rejecting every request carrying an Origin header. No CORS headers are emitted. |
+| `PAPER_WORKBENCH_PUBLIC_WEB_ORIGIN` | Optional HTTP(S) authority including scheme, with no credentials, path, query or fragment. Returned Web links are null when omitted. |
+| `PAPER_WORKBENCH_MCP_IMPORT_ALLOWED_HOSTS` | Optional comma-separated exact hostnames in addition to `arxiv.org`, checked on every redirect. |
+| `PAPER_WORKBENCH_MCP_URL` | Full Streamable HTTP endpoint for the optional stdio proxy. |
 
-Invalid or missing credential configuration prevents startup. Host and Origin checks apply to both routes. Missing or invalid bearer credentials on `/mcp` return 401. Authenticated clients can discover tools and read the three resources. The scopes `read`, `write` and `external` are independent. All six tools require `read` and return HTTP 403 without it. This version has no write, external search or provider operations.
+Invalid or missing credential configuration prevents startup. Host and Origin checks apply to both routes. Missing or invalid bearer credentials on `/mcp` return 401. Authenticated clients can discover tools and read the three resources. The scopes `read`, `write` and `external` are independent. Tools require all their declared grants or return HTTP 403. Six evidence and image tools require `read`. The five `save_*` tools require `write`. Public `search_arxiv` requires `external`, and `import_paper` requires both `write` and `external`. These tools make no model-provider calls.
+
+See [MCP v1](MCP.md) for all 13 tools, scoped discovery, stdio setup, Web handoff and retries. Writes check the principal's saved receipt, a five-minute content fingerprint and optional source-revision precondition before committing atomically. Tool conflicts have `isError: true` and `structuredContent.status: 409`. REST chat imports retain their existing append semantics.
 
 Use `search_papers` with an empty object to list papers. Supply `query` for library search, or add `paperId` for excerpts. Follow `nextOffset` with `offset`. Use `get_paper_context` with `section: "manifest"` for source metadata, then `reading_list` and `reading` with a fixed `readingId` for a saved article. Other sections are `figures`, `conversation_list`, `notes`, `activities` and `contract`. Pass both `paperId` and `conversationId` to `get_conversation` for the full thread and current selection.
 

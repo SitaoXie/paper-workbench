@@ -323,12 +323,14 @@ export async function secureDownload(
     timeout = 25000,
     redirects = 4,
     lookup = publicLookup,
-    requestImpl, signal, onProgress,
+    requestImpl, signal, onProgress, checkUrl,
   } = {},
 ) {
   let current = input;
   const deadline = Date.now() + timeout;
   for (let hop = 0; hop <= redirects; hop++) {
+    signal?.throwIfAborted();
+    checkUrl?.(current);
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new ApiError("Download timed out.", 504);
     let dnsTimer;
@@ -342,6 +344,7 @@ export async function secureDownload(
         dnsTimer.unref();
       }),
     ]).finally(() => clearTimeout(dnsTimer));
+    signal?.throwIfAborted();
     const proxy = requestImpl ? null : configuredProxy(url);
     const result = proxy
       ? await downloadThroughProxy(
